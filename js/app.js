@@ -49,7 +49,9 @@
     objects: [],        // {id,page,type,x,y,...}
     selId: null,
     renderTask: null,
+    unsaved: false,     // 병합해서 넘겨받았지만 아직 저장하지 않음
   };
+  let mode = 'edit';    // edit | merge | split (js/organize.js 에서 바꿈)
   let nextId = 1;
 
   // ---------- 저장소 (localStorage 는 막혀 있을 수 있음) ----------
@@ -85,41 +87,67 @@
   }
 
   // ---------- PDF 열기 ----------
+  const LOCKED_MSG = '편집이 제한된 PDF라서 저장할 수 없습니다. 제한을 푼 PDF로 다시 열어 주세요.';
+
+  // pdf.js 로 열기. 편집 제한이 걸린 PDF 는 pdf-lib 로 저장하면 깨지므로 여기서 막음
+  async function readPdf(bytes) {
+    const pdf = await pdfjsLib.getDocument({
+      data: bytes.slice(),
+      // 워커 기준이 아니라 페이지 기준 주소로 넘겨야 파일을 찾음
+      cMapUrl: new URL('lib/cmaps/', location.href).href, cMapPacked: true,
+      standardFontDataUrl: new URL('lib/standard_fonts/', location.href).href,
+    }).promise;
+    const { info } = await pdf.getMetadata();
+    if (info.EncryptFilterName) {
+      pdf.destroy();
+      throw new PdfOps.LockedPdfError();
+    }
+    return pdf;
+  }
+
+  function openErrorMessage(e) {
+    if (e && e.name === 'PasswordException') return '암호가 걸린 PDF는 열 수 없습니다.';
+    if (e && e.name === 'LockedPdfError') return LOCKED_MSG;
+    return 'PDF 파일을 열 수 없습니다.';
+  }
+
+  const confirmDiscard = () => !(state.objects.length || state.unsaved)
+    || confirm('저장하지 않은 편집 내용이 사라집니다. 새 파일을 열까요?');
+
   async function openPdfFile(file) {
-    if (!file) return;
-    if (state.objects.length && !confirm('지금까지 편집한 내용이 사라집니다. 새 파일을 열까요?')) return;
+    if (!file || !confirmDiscard()) return;
     busy(true, 'PDF 여는 중...');
     try {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const pdf = await pdfjsLib.getDocument({
-        data: buf.slice(),
-        // 워커 기준이 아니라 페이지 기준 주소로 넘겨야 파일을 찾음
-        cMapUrl: new URL('lib/cmaps/', location.href).href, cMapPacked: true,
-        standardFontDataUrl: new URL('lib/standard_fonts/', location.href).href,
-      }).promise;
-      if (state.pdf) state.pdf.destroy();
-      state.pdf = pdf;
-      state.bytes = buf;
-      state.fileName = file.name || 'document.pdf';
-      state.pageCount = pdf.numPages;
-      state.page = 1;
-      state.objects = [];
-      state.fit = true;
-      select(null);
-      el.dropzone.hidden = true;
-      el.viewerCard.hidden = false;
-      el.docName.textContent = state.fileName;
-      el.docName.title = state.fileName;
-      el.pageCount.textContent = pdf.numPages;
-      el.pageNum.max = pdf.numPages;
-      document.querySelectorAll('.needs-doc').forEach((b) => { b.disabled = false; });
-      await renderPage();
+      await showPdf(new Uint8Array(await file.arrayBuffer()), file.name || 'document.pdf');
     } catch (e) {
       console.error(e);
-      toast(e && e.name === 'PasswordException' ? '암호가 걸린 PDF는 열 수 없습니다.' : 'PDF 파일을 열 수 없습니다.');
+      toast(openErrorMessage(e), 4000);
     } finally {
       busy(false);
     }
+  }
+
+  // 편집 화면에 PDF 를 띄움
+  async function showPdf(bytes, fileName) {
+    const pdf = await readPdf(bytes);
+    if (state.pdf) state.pdf.destroy();
+    state.pdf = pdf;
+    state.bytes = bytes;
+    state.fileName = fileName;
+    state.pageCount = pdf.numPages;
+    state.page = 1;
+    state.objects = [];
+    state.unsaved = false;
+    state.fit = true;
+    select(null);
+    el.dropzone.hidden = true;
+    el.viewerCard.hidden = false;
+    el.docName.textContent = state.fileName;
+    el.docName.title = state.fileName;
+    el.pageCount.textContent = pdf.numPages;
+    el.pageNum.max = pdf.numPages;
+    document.querySelectorAll('.needs-doc').forEach((b) => { b.disabled = false; });
+    await renderPage();
   }
 
   // ---------- 페이지 그리기 ----------
@@ -129,7 +157,7 @@
   }
 
   async function renderPage() {
-    if (!state.pdf) return;
+    if (!state.pdf || mode !== 'edit') return; // 숨어 있으면 너비를 잴 수 없음. 편집 탭으로 돌아올 때 그림
     const page = await state.pdf.getPage(state.page);
     const base = page.getViewport({ scale: 1 });
     state.baseSize = { w: base.width, h: base.height };
@@ -921,80 +949,89 @@
     throw new Error('글꼴 묶음에서 글꼴을 찾지 못함');
   }
 
+  // 넣은 항목까지 그린 PDF 를 만듦 → { bytes, fallbackNames }
+  async function buildEditedPdf() {
+    const { PDFDocument, degrees } = PDFLib;
+    const doc = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+    doc.registerFontkit(fontkit);
+    const pages = doc.getPages();
+    const embeddedFonts = {};
+    const embeddedImages = new Map();
+    const sysFonts = {};
+    const fallbackNames = new Set();
+
+    for (const o of state.objects) {
+      if (o.type === 'text' && !String(o.text).trim()) continue;
+      const pjs = await state.pdf.getPage(o.page);
+      const vp = pjs.getViewport({ scale: 1 });
+      const page = pages[o.page - 1];
+      const rot = ((pjs.rotate % 360) + 360) % 360;
+      // 화면 좌표(배율 1) → PDF 좌표
+      const toPdf = (x, y) => vp.convertToPdfPoint(x, y);
+
+      if (o.type === 'text') {
+        let f = fontByKey(o.font);
+        let font = null;
+        if (f.group !== 'sys') {
+          try {
+            if (!embeddedFonts[f.key]) {
+              const bytes = f.group === 'local' ? await localFontBytes(f) : await fontBytes(f.file);
+              embeddedFonts[f.key] = await doc.embedFont(bytes, { subset: true });
+            }
+            font = embeddedFonts[f.key];
+          } catch (e) {
+            console.warn(e);
+            fallbackNames.add(f.label);
+            f = FONTS[0];
+          }
+        }
+        const bl = await baselineRatio(f.stack);
+        const lines = String(o.text).split('\n');
+        lines.forEach((line, i) => {
+          if (!line) return;
+          const [px, py] = toPdf(o.x, o.y + (i * LINE_HEIGHT + bl) * o.size);
+          if (font) {
+            page.drawText(line, { x: px, y: py, size: o.size, font, color: hexToRgb(o.color), rotate: degrees(rot) });
+          } else {
+            drawSysText(doc, page, sysFontRef(doc, f, sysFonts), line, { x: px, y: py, size: o.size, color: hexToRgb(o.color), rot, stack: f.stack });
+          }
+        });
+      } else {
+        let img = embeddedImages.get(o.src);
+        if (!img) {
+          img = /^data:image\/jpe?g/i.test(o.src) ? await doc.embedJpg(o.src) : await doc.embedPng(await toPngDataUrl(o.src));
+          embeddedImages.set(o.src, img);
+        }
+        // 회전된 페이지에서도 보이는 대로 놓이도록 화면상 왼쪽 아래 모서리를 기준점으로 씀
+        const [px, py] = toPdf(o.x, o.y + o.h);
+        page.drawImage(img, { x: px, y: py, width: o.w, height: o.h, rotate: degrees(rot) });
+      }
+    }
+    return { bytes: await doc.save(), fallbackNames };
+  }
+
+  function saveFile(bytes, name, type) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([bytes], { type: type || 'application/pdf' }));
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  }
+
+  const fallbackMessage = (names) => '"' + [...names].join(', ') + '" 글꼴은 PDF에 넣을 수 없어 기본 고딕으로 저장했습니다.';
+
   async function downloadPdf() {
     if (!state.pdf) return;
     select(null);
     busy(true, 'PDF 만드는 중...');
     try {
-      const { PDFDocument, degrees } = PDFLib;
-      const doc = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
-      doc.registerFontkit(fontkit);
-      const pages = doc.getPages();
-      const embeddedFonts = {};
-      const embeddedImages = new Map();
-      const sysFonts = {};
-      const fallbackNames = new Set();
-
-      for (const o of state.objects) {
-        if (o.type === 'text' && !String(o.text).trim()) continue;
-        const pjs = await state.pdf.getPage(o.page);
-        const vp = pjs.getViewport({ scale: 1 });
-        const page = pages[o.page - 1];
-        const rot = ((pjs.rotate % 360) + 360) % 360;
-        // 화면 좌표(배율 1) → PDF 좌표
-        const toPdf = (x, y) => vp.convertToPdfPoint(x, y);
-
-        if (o.type === 'text') {
-          let f = fontByKey(o.font);
-          let font = null;
-          if (f.group !== 'sys') {
-            try {
-              if (!embeddedFonts[f.key]) {
-                const bytes = f.group === 'local' ? await localFontBytes(f) : await fontBytes(f.file);
-                embeddedFonts[f.key] = await doc.embedFont(bytes, { subset: true });
-              }
-              font = embeddedFonts[f.key];
-            } catch (e) {
-              console.warn(e);
-              fallbackNames.add(f.label);
-              f = FONTS[0];
-            }
-          }
-          const bl = await baselineRatio(f.stack);
-          const lines = String(o.text).split('\n');
-          lines.forEach((line, i) => {
-            if (!line) return;
-            const [px, py] = toPdf(o.x, o.y + (i * LINE_HEIGHT + bl) * o.size);
-            if (font) {
-              page.drawText(line, { x: px, y: py, size: o.size, font, color: hexToRgb(o.color), rotate: degrees(rot) });
-            } else {
-              drawSysText(doc, page, sysFontRef(doc, f, sysFonts), line, { x: px, y: py, size: o.size, color: hexToRgb(o.color), rot, stack: f.stack });
-            }
-          });
-        } else {
-          let img = embeddedImages.get(o.src);
-          if (!img) {
-            img = /^data:image\/jpe?g/i.test(o.src) ? await doc.embedJpg(o.src) : await doc.embedPng(await toPngDataUrl(o.src));
-            embeddedImages.set(o.src, img);
-          }
-          // 회전된 페이지에서도 보이는 대로 놓이도록 화면상 왼쪽 아래 모서리를 기준점으로 씀
-          const [px, py] = toPdf(o.x, o.y + o.h);
-          page.drawImage(img, { x: px, y: py, width: o.w, height: o.h, rotate: degrees(rot) });
-        }
-      }
-      const out = await doc.save();
-      const blob = new Blob([out], { type: 'application/pdf' });
-      const name = state.fileName.replace(/\.pdf$/i, '') + '_편집.pdf';
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-      toast(fallbackNames.size
-        ? '다운로드했습니다. "' + [...fallbackNames].join(', ') + '" 글꼴은 PDF에 넣을 수 없어 기본 고딕으로 저장했습니다.'
-        : '다운로드했습니다: ' + name, fallbackNames.size ? 6000 : 2600);
+      const { bytes, fallbackNames } = await buildEditedPdf();
+      const name = PdfOps.baseName(state.fileName) + '_편집.pdf';
+      saveFile(bytes, name);
+      state.unsaved = false;
+      toast('다운로드했습니다' + (fallbackNames.size ? '. ' + fallbackMessage(fallbackNames) : ': ' + name), fallbackNames.size ? 6000 : 2600);
     } catch (e) {
       console.error(e);
       toast('PDF를 만들지 못했습니다. ' + (e && e.message ? e.message : ''), 5000);
@@ -1041,25 +1078,27 @@
 
   document.addEventListener('keydown', (e) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
-    if (typing || sig.dlg.open || $('donate').open || !state.pdf) return;
+    if (mode !== 'edit' || typing || sig.dlg.open || $('donate').open || !state.pdf) return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && state.selId) { e.preventDefault(); deleteObj(state.selId); }
     else if (e.key === 'Escape') select(null);
     else if (e.key === 'ArrowRight' || e.key === 'PageDown') goPage(state.page + 1);
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') goPage(state.page - 1);
   });
 
-  // 파일 끌어다 놓기
-  ['dragenter', 'dragover'].forEach((t) => window.addEventListener(t, (e) => { e.preventDefault(); el.dropzone.classList.add('over'); }));
-  ['dragleave', 'drop'].forEach((t) => window.addEventListener(t, (e) => { e.preventDefault(); el.dropzone.classList.remove('over'); }));
+  // 파일 끌어다 놓기 (병합·분할 탭에 놓은 파일은 js/organize.js 가 받음)
+  const isPdf = (f) => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
+  const markDrop = (on) => document.querySelectorAll('.dropzone').forEach((d) => d.classList.toggle('over', on));
+  ['dragenter', 'dragover'].forEach((t) => window.addEventListener(t, (e) => { e.preventDefault(); markDrop(true); }));
+  ['dragleave', 'drop'].forEach((t) => window.addEventListener(t, (e) => { e.preventDefault(); markDrop(false); }));
   window.addEventListener('drop', (e) => {
     const f = e.dataTransfer && e.dataTransfer.files[0];
-    if (!f) return;
-    if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) openPdfFile(f);
+    if (!f || mode !== 'edit') return;
+    if (isPdf(f)) openPdfFile(f);
     else if (/^image\//.test(f.type) && state.pdf) onImageFile(f);
   });
 
   window.addEventListener('beforeunload', (e) => {
-    if (state.objects.length) { e.preventDefault(); e.returnValue = ''; }
+    if (state.objects.length || state.unsaved) { e.preventDefault(); e.returnValue = ''; }
   });
 
   // ---------- 후원하기 (포토웍스 웹과 같은 방식) ----------
@@ -1089,6 +1128,14 @@
   $('kakao-share').addEventListener('click', () => {
     navigator.share({ title: 'PDF웍스 웹 후원 (카카오페이)', url: $('kakao-url').value }).catch(() => {});
   });
+
+  // 병합·분할 화면(js/organize.js)과 함께 쓰는 기능
+  window.PdfWorks = {
+    state, toast, busy, isPdf, readPdf, openErrorMessage, confirmDiscard, showPdf, buildEditedPdf, fallbackMessage, saveFile, store, isMobile,
+    getMode: () => mode,
+    setMode(m) { select(null); mode = m; },
+    renderPage,
+  };
 
   // 테스트용 (브라우저 콘솔에서 상태 확인)
   window.__pdfEditor = { state, openPdfFile, addText, addImage, downloadPdf };

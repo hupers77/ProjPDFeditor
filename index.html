@@ -3,29 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PDF웍스 웹 v1.0</title>
-  <meta name="description" content="PDF에 글자, 이미지, 서명을 넣는 간단한 편집기. 파일은 서버로 올라가지 않고 이 브라우저 안에서만 처리됩니다.">
+  <title>PDF웍스 웹 v1.1</title>
+  <meta name="description" content="PDF에 글자, 이미지, 서명을 넣고 여러 PDF를 합치거나 나누는 간단한 편집기. 파일은 서버로 올라가지 않고 이 브라우저 안에서만 처리됩니다.">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#1d4ed8">
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=1.1">
 </head>
 <body>
   <header class="topbar">
     <img class="logo" src="img/icon.svg" alt="" width="40" height="40">
     <div class="brand">
-      <h1>PDF웍스 웹 v1.0 <a class="author" href="http://blog.naver.com/hupers" target="_blank" rel="noopener">(@사랑나무아빠)</a>
+      <h1>PDF웍스 웹 v1.1 <a class="author" href="http://blog.naver.com/hupers" target="_blank" rel="noopener">(@사랑나무아빠)</a>
         <a class="docs-link" href="https://github.com/hupers77/ProjPDFeditor#readme" target="_blank" rel="noopener">사용법(Documents)</a></h1>
       <p class="tagline">PDF는 서버로 올라가지 않고 이 브라우저 안에서만 처리됩니다.</p>
     </div>
     <div class="top-actions">
       <button type="button" id="donate-open" class="ghost donate-btn" title="이 프로그램을 후원합니다">♥ 후원하기</button>
-      <button type="button" id="btnDownload" class="primary needs-doc" disabled>PDF 저장</button>
+      <button type="button" id="btnDownload" class="primary needs-doc" data-mode="edit" disabled>PDF 저장</button>
     </div>
     <input id="filePdf" type="file" accept="application/pdf,.pdf" hidden>
     <input id="fileImage" type="file" accept="image/*" hidden>
   </header>
 
-  <main class="layout">
+  <nav class="modes" role="tablist" aria-label="작업 고르기">
+    <button type="button" role="tab" id="mode-edit" data-to="edit" aria-selected="true" aria-controls="view-edit">편집</button>
+    <button type="button" role="tab" id="mode-merge" data-to="merge" aria-selected="false" aria-controls="view-merge">병합</button>
+    <button type="button" role="tab" id="mode-split" data-to="split" aria-selected="false" aria-controls="view-split">분할</button>
+  </nav>
+
+  <main>
+  <div id="view-edit" class="layout" role="tabpanel" aria-labelledby="mode-edit" data-mode="edit">
     <section class="doc-pane">
       <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="PDF 열기">
         <p class="dz-title">PDF 파일을 여기에 끌어다 놓으세요</p>
@@ -109,6 +116,79 @@
         <button type="button" id="btnDownload2" class="primary needs-doc" disabled>PDF 저장</button>
       </div>
     </aside>
+  </div>
+
+  <!-- 병합: 여러 PDF 를 하나로 -->
+  <div id="view-merge" class="layout" role="tabpanel" aria-labelledby="mode-merge" data-mode="merge" hidden>
+    <section class="doc-pane">
+      <div id="mergeDrop" class="dropzone" tabindex="0" role="button" aria-label="합칠 PDF 추가">
+        <p class="dz-title">합칠 PDF 파일들을 여기에 끌어다 놓으세요</p>
+        <p class="dz-sub">또는 <span class="link">PDF 선택</span> (여러 개를 한 번에 고를 수 있습니다)</p>
+      </div>
+      <input id="mergeFiles" type="file" accept="application/pdf,.pdf" multiple hidden>
+      <ol id="mergeList" class="merge-list"></ol>
+    </section>
+    <aside class="settings-pane">
+      <fieldset>
+        <legend>병합</legend>
+        <p id="mergeSummary" class="summary" aria-live="polite"></p>
+        <p class="hint">목록의 위에서부터 차례로 합칩니다. <span class="grip-hint">☰ 를 끌거나 </span>▲ ▼ 를 눌러 순서를 바꾸세요.</p>
+        <p id="mergeWarn" class="hint warn" hidden></p>
+      </fieldset>
+      <div class="actions col">
+        <button type="button" id="btnMergeSave" class="primary" disabled>합쳐서 저장</button>
+        <button type="button" id="btnMergeEdit" class="ghost" disabled>합쳐서 이어서 편집</button>
+      </div>
+      <p class="hint">이어서 편집을 누르면 합친 PDF에 바로 글자와 서명을 넣을 수 있습니다.</p>
+    </aside>
+  </div>
+
+  <!-- 분할: 한 PDF 를 여러 개로 -->
+  <div id="view-split" class="layout" role="tabpanel" aria-labelledby="mode-split" data-mode="split" hidden>
+    <section class="doc-pane">
+      <div id="splitDrop" class="dropzone" tabindex="0" role="button" aria-label="나눌 PDF 열기">
+        <p class="dz-title">나눌 PDF 파일을 여기에 끌어다 놓으세요</p>
+        <p class="dz-sub">또는 <span class="link">PDF 선택</span></p>
+      </div>
+      <input id="splitFile" type="file" accept="application/pdf,.pdf" hidden>
+      <div id="splitCard" class="preview" hidden>
+        <div class="preview-head">
+          <strong id="splitName" class="doc-name"></strong>
+          <span class="preview-nav">
+            <button type="button" id="btnPickAll" class="ghost small">모두 선택</button>
+            <button type="button" id="btnPickNone" class="ghost small">선택 해제</button>
+            <button type="button" id="btnSplitEditor" class="ghost small">편집 중인 PDF</button>
+            <button type="button" id="btnSplitOpen" class="ghost small">다른 PDF</button>
+          </span>
+        </div>
+        <div id="thumbs" class="thumbs"></div>
+      </div>
+    </section>
+    <aside class="settings-pane">
+      <fieldset>
+        <legend>나누는 방법</legend>
+        <label class="check"><input type="radio" name="splitHow" value="pick" checked> 고른 페이지만 뽑기</label>
+        <label class="check"><input type="radio" name="splitHow" value="ranges"> 범위별로 나누기</label>
+        <label class="check"><input type="radio" name="splitHow" value="chunk"> 몇 장씩 나누기</label>
+        <p class="hint" data-how="pick">왼쪽에서 뽑을 페이지를 누르세요. 고른 페이지가 PDF 하나로 저장됩니다.</p>
+        <div class="row col" data-how="ranges"><label for="splitRanges">범위</label><input id="splitRanges" type="text" placeholder="예: 1-3, 4-5" autocomplete="off">
+          <span class="hint">쉼표로 나눈 범위마다 PDF가 하나씩 생깁니다.</span></div>
+        <div class="row" data-how="chunk"><label for="splitChunk">한 파일에 넣을 장수</label><span class="unit"><input id="splitChunk" type="number" min="1" value="1" inputmode="numeric"> 장</span></div>
+      </fieldset>
+      <fieldset id="splitOut">
+        <legend>저장 방법</legend>
+        <label class="check"><input type="radio" name="splitSave" value="zip" checked> ZIP 파일 하나로 받기</label>
+        <label class="check"><input type="radio" name="splitSave" value="each"> PDF를 하나씩 받기</label>
+      </fieldset>
+      <p id="splitSummary" class="summary" aria-live="polite"></p>
+      <p id="splitWarn" class="hint warn" hidden></p>
+      <div class="actions"><button type="button" id="btnSplitSave" class="primary" disabled>나눠서 저장</button></div>
+      <div id="splitResults" hidden>
+        <p class="hint">브라우저가 여러 파일 다운로드를 허용할지 물으면 허용을 눌러 주세요. 받지 못한 파일은 아래에서 다시 받을 수 있습니다.</p>
+        <ul id="splitResultList" class="result-list"></ul>
+      </div>
+    </aside>
+  </div>
   </main>
 
   <!-- 서명 창 -->
@@ -200,6 +280,9 @@
   <script src="lib/pdf.min.js"></script>
   <script src="lib/pdf-lib.min.js"></script>
   <script src="lib/fontkit.umd.min.js"></script>
-  <script src="js/app.js"></script>
+  <script src="lib/fflate.min.js"></script>
+  <script src="js/pdfops.js?v=1.1"></script>
+  <script src="js/app.js?v=1.1"></script>
+  <script src="js/organize.js?v=1.1"></script>
 </body>
 </html>
