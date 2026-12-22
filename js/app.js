@@ -49,7 +49,8 @@
     objects: [],        // {id,page,type,x,y,...}
     selId: null,
     renderTask: null,
-    unsaved: false,     // 병합해서 넘겨받았지만 아직 저장하지 않음
+    unsaved: false,     // 병합해서 넘겨받았거나 페이지를 돌렸지만 아직 저장하지 않음
+    rot: {},            // 페이지 → 사용자가 더 돌린 각도 (90, 180, 270)
   };
   let mode = 'edit';    // edit | merge | split (js/organize.js 에서 바꿈)
   let nextId = 1;
@@ -138,6 +139,7 @@
     state.page = 1;
     state.objects = [];
     state.unsaved = false;
+    state.rot = {};
     state.fit = true;
     select(null);
     el.dropzone.hidden = true;
@@ -156,13 +158,16 @@
     return Math.max(0.25, Math.min(2.5, avail / state.baseSize.w));
   }
 
+  // 원래 방향에 사용자가 돌린 각도를 더한 화면
+  const viewOf = (page, scale) => page.getViewport({ scale, rotation: (page.rotate + (state.rot[page.pageNumber] || 0)) % 360 });
+
   async function renderPage() {
     if (!state.pdf || mode !== 'edit') return; // 숨어 있으면 너비를 잴 수 없음. 편집 탭으로 돌아올 때 그림
     const page = await state.pdf.getPage(state.page);
-    const base = page.getViewport({ scale: 1 });
+    const base = viewOf(page, 1);
     state.baseSize = { w: base.width, h: base.height };
     if (state.fit) state.scale = fitScale();
-    const vp = page.getViewport({ scale: state.scale });
+    const vp = viewOf(page, state.scale);
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const c = el.canvas;
     c.width = Math.floor(vp.width * dpr);
@@ -187,6 +192,21 @@
     state.page = n;
     renderPage();
     el.workspace.scrollTop = 0;
+  }
+  // 보고 있는 페이지를 시계 방향으로 90도 돌림. 넣은 항목은 같은 자리에 똑바로 선 채로 따라감
+  function rotatePage() {
+    if (!state.pdf) return;
+    const oldH = state.baseSize.h;
+    state.objects.filter((o) => o.page === state.page).forEach((o) => {
+      const d = objEl(o);
+      const w = d.offsetWidth / state.scale, h = d.offsetHeight / state.scale;
+      const cx = oldH - (o.y + h / 2), cy = o.x + w / 2;
+      o.x = Math.max(0, Math.min(oldH - w, cx - w / 2));
+      o.y = Math.max(0, Math.min(state.baseSize.w - h, cy - h / 2));
+    });
+    state.rot[state.page] = ((state.rot[state.page] || 0) + 90) % 360;
+    state.unsaved = true;
+    return renderPage();
   }
   function zoom(f) {
     state.fit = false;
@@ -950,11 +970,16 @@
   }
 
   // 넣은 항목까지 그린 PDF 를 만듦 → { bytes, fallbackNames }
-  async function buildEditedPdf() {
+  async function buildEditedPdf(shrink) {
     const { PDFDocument, degrees } = PDFLib;
     const doc = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
     doc.registerFontkit(fontkit);
     const pages = doc.getPages();
+    if (shrink) await PdfOps.shrinkImages(doc, shrink);
+    Object.keys(state.rot).forEach((n) => {
+      const p = pages[n - 1];
+      p.setRotation(degrees((((p.getRotation().angle + state.rot[n]) % 360) + 360) % 360));
+    });
     const embeddedFonts = {};
     const embeddedImages = new Map();
     const sysFonts = {};
@@ -963,9 +988,9 @@
     for (const o of state.objects) {
       if (o.type === 'text' && !String(o.text).trim()) continue;
       const pjs = await state.pdf.getPage(o.page);
-      const vp = pjs.getViewport({ scale: 1 });
+      const vp = viewOf(pjs, 1);
       const page = pages[o.page - 1];
-      const rot = ((pjs.rotate % 360) + 360) % 360;
+      const rot = ((vp.rotation % 360) + 360) % 360;
       // 화면 좌표(배율 1) → PDF 좌표
       const toPdf = (x, y) => vp.convertToPdfPoint(x, y);
 
@@ -1020,6 +1045,64 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
   }
 
+  // ---------- 용량 줄이기 (편집·병합·분할 공통) ----------
+  const shrinkSelects = document.querySelectorAll('select.shrink');
+  shrinkSelects.forEach((x) => x.addEventListener('change', () => shrinkSelects.forEach((y) => { y.value = x.value; })));
+
+  function canvasJpeg(c, quality) {
+    return new Promise((res, rej) => c.toBlob(async (b) => {
+      if (b) res(new Uint8Array(await b.arrayBuffer())); else rej(new Error('사진을 바꾸지 못했습니다.'));
+    }, 'image/jpeg', quality));
+  }
+  function whiteCanvas(w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.imageSmoothingQuality = 'high';
+    return { c, ctx };
+  }
+  async function encodeImage(img, { maxDim, quality }) {
+    const k = Math.min(1, maxDim / Math.max(img.w, img.h));
+    const w = Math.max(1, Math.round(img.w * k)), h = Math.max(1, Math.round(img.h * k));
+    const { c, ctx } = whiteCanvas(w, h);
+    if (img.jpeg) {
+      const url = URL.createObjectURL(new Blob([img.jpeg], { type: 'image/jpeg' }));
+      try { ctx.drawImage(await loadImage(url), 0, 0, w, h); } finally { URL.revokeObjectURL(url); }
+    } else {
+      const src = document.createElement('canvas');
+      src.width = img.w; src.height = img.h;
+      src.getContext('2d').putImageData(new ImageData(img.rgba, img.w, img.h), 0, 0);
+      ctx.drawImage(src, 0, 0, w, h);
+    }
+    return { bytes: await canvasJpeg(c, quality), w, h };
+  }
+  // 고른 설정. '안 함'이면 null
+  const shrinkOption = () => (shrinkSelects[0].value === 'none' ? null : { level: shrinkSelects[0].value, encode: encodeImage });
+
+  const sizeText = (n) => (n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + 'KB' : (n / 1024 / 1024).toFixed(1) + 'MB');
+  // 저장 알림 뒤에 붙일 말. 줄이기를 켰을 때만
+  function shrinkMessage(before, after) {
+    if (!shrinkOption()) return '';
+    return after < before * 0.97 ? ' (' + sizeText(before) + ' → ' + sizeText(after) + ')' : ' (더 줄일 사진이 없습니다)';
+  }
+
+  // 사진 파일을 A4 한 쪽짜리 PDF 로 바꿈. 촬영 방향은 브라우저가 맞춰 그림
+  async function photoToPdf(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await loadImage(url);
+      const k = Math.min(1, 2400 / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+      const { c, ctx } = whiteCanvas(w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return await PdfOps.imagePdf(await canvasJpeg(c, 0.88));
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   const fallbackMessage = (names) => '"' + [...names].join(', ') + '" 글꼴은 PDF에 넣을 수 없어 기본 고딕으로 저장했습니다.';
 
   async function downloadPdf() {
@@ -1027,11 +1110,11 @@
     select(null);
     busy(true, 'PDF 만드는 중...');
     try {
-      const { bytes, fallbackNames } = await buildEditedPdf();
+      const { bytes, fallbackNames } = await buildEditedPdf(shrinkOption());
       const name = PdfOps.baseName(state.fileName) + '_편집.pdf';
       saveFile(bytes, name);
       state.unsaved = false;
-      toast('다운로드했습니다' + (fallbackNames.size ? '. ' + fallbackMessage(fallbackNames) : ': ' + name), fallbackNames.size ? 6000 : 2600);
+      toast('다운로드했습니다' + (fallbackNames.size ? '. ' + fallbackMessage(fallbackNames) : ': ' + name) + shrinkMessage(state.bytes.length, bytes.length), fallbackNames.size ? 6000 : 3000);
     } catch (e) {
       console.error(e);
       toast('PDF를 만들지 못했습니다. ' + (e && e.message ? e.message : ''), 5000);
@@ -1068,6 +1151,7 @@
   el.pageNum.addEventListener('change', () => goPage(+el.pageNum.value));
   $('btnZoomIn').addEventListener('click', () => zoom(1.2));
   $('btnZoomOut').addEventListener('click', () => zoom(1 / 1.2));
+  $('btnRotate').addEventListener('click', rotatePage);
   $('btnFit').addEventListener('click', () => { state.fit = true; renderPage(); });
 
   let resizeT;
@@ -1131,7 +1215,7 @@
 
   // 병합·분할 화면(js/organize.js)과 함께 쓰는 기능
   window.PdfWorks = {
-    state, toast, busy, isPdf, readPdf, openErrorMessage, confirmDiscard, showPdf, buildEditedPdf, fallbackMessage, saveFile, store, isMobile,
+    state, toast, busy, isPdf, readPdf, openErrorMessage, confirmDiscard, showPdf, buildEditedPdf, fallbackMessage, saveFile, store, sizeText, shrinkOption, shrinkMessage, photoToPdf, isMobile,
     getMode: () => mode,
     setMode(m) { select(null); mode = m; },
     renderPage,

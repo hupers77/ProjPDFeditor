@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PDF웍스 웹 v1.1</title>
+  <title>PDF웍스 웹 v1.2</title>
   <meta name="description" content="PDF에 글자, 이미지, 서명을 넣고 여러 PDF를 합치거나 나누는 간단한 편집기. 파일은 서버로 올라가지 않고 이 브라우저 안에서만 처리됩니다.">
   <link rel="icon" href="img/icon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#1d4ed8">
-  <link rel="stylesheet" href="css/style.css?v=1.1">
+  <link rel="stylesheet" href="css/style.css?v=1.2">
 </head>
 <body>
   <header class="topbar">
     <img class="logo" src="img/icon.svg" alt="" width="40" height="40">
     <div class="brand">
-      <h1>PDF웍스 웹 v1.1 <a class="author" href="http://blog.naver.com/hupers" target="_blank" rel="noopener">(@사랑나무아빠)</a>
+      <h1>PDF웍스 웹 v1.2 <a class="author" href="http://blog.naver.com/hupers" target="_blank" rel="noopener">(@사랑나무아빠)</a>
         <a class="docs-link" href="https://github.com/hupers77/ProjPDFeditor#readme" target="_blank" rel="noopener">사용법(Documents)</a></h1>
       <p class="tagline">PDF는 서버로 올라가지 않고 이 브라우저 안에서만 처리됩니다.</p>
     </div>
@@ -51,6 +51,7 @@
             <button type="button" id="btnZoomOut" class="ghost small" title="축소">－</button>
             <button type="button" id="btnFit" class="ghost small" title="너비에 맞추기">맞춤</button>
             <button type="button" id="btnZoomIn" class="ghost small" title="확대">＋</button>
+            <button type="button" id="btnRotate" class="ghost small" title="이 페이지를 오른쪽으로 90도 돌리기">↻ 회전</button>
             <button type="button" id="btnOpen" class="ghost small" title="다른 PDF 열기">다른 PDF</button>
           </span>
         </div>
@@ -112,29 +113,51 @@
         </div>
       </fieldset>
 
+      <label class="row shrink-row"><span>용량 줄이기</span><select class="shrink">
+          <option value="none">안 함</option><option value="normal">보통 (인쇄도 가능)</option><option value="strong">많이 (화면용)</option></select></label>
+      <p class="hint shrink-hint">사진 화질을 낮춰 용량을 줄입니다. 글자는 그대로입니다.</p>
       <div class="actions">
         <button type="button" id="btnDownload2" class="primary needs-doc" disabled>PDF 저장</button>
       </div>
     </aside>
   </div>
 
-  <!-- 병합: 여러 PDF 를 하나로 -->
+  <!-- 병합: 여러 PDF 와 사진을 하나로 -->
   <div id="view-merge" class="layout" role="tabpanel" aria-labelledby="mode-merge" data-mode="merge" hidden>
     <section class="doc-pane">
-      <div id="mergeDrop" class="dropzone" tabindex="0" role="button" aria-label="합칠 PDF 추가">
-        <p class="dz-title">합칠 PDF 파일들을 여기에 끌어다 놓으세요</p>
-        <p class="dz-sub">또는 <span class="link">PDF 선택</span> (여러 개를 한 번에 고를 수 있습니다)</p>
+      <div id="mergeDrop" class="dropzone" tabindex="0" role="button" aria-label="합칠 PDF나 사진 추가">
+        <p class="dz-title">합칠 PDF나 사진을 여기에 끌어다 놓으세요</p>
+        <p class="dz-sub">또는 <span class="link">파일 선택</span> (여러 개를 한 번에 고를 수 있습니다)</p>
       </div>
-      <input id="mergeFiles" type="file" accept="application/pdf,.pdf" multiple hidden>
+      <input id="mergeFiles" type="file" accept="application/pdf,.pdf,image/*" multiple hidden>
       <ol id="mergeList" class="merge-list"></ol>
+      <div id="mergePages" class="preview" hidden>
+        <div class="preview-head">
+          <strong id="pickInfo" class="doc-name"></strong>
+          <span class="preview-nav">
+            <button type="button" id="btnMoveBack" class="ghost small" title="고른 페이지를 한 칸 앞으로">◀ 앞으로</button>
+            <button type="button" id="btnMoveFwd" class="ghost small" title="고른 페이지를 한 칸 뒤로">뒤로 ▶</button>
+            <span class="move-to"><input id="moveTo" type="number" min="1" inputmode="numeric" aria-label="옮길 위치"><button type="button" id="btnMoveTo" class="ghost small">번째로 옮기기</button></span>
+            <button type="button" id="btnPagesDel" class="ghost small danger">✕ 빼기</button>
+            <button type="button" id="btnTurnAll" class="ghost small">↻ 모두 회전</button>
+          </span>
+        </div>
+        <div id="mergeThumbs" class="thumbs"></div>
+      </div>
     </section>
     <aside class="settings-pane">
       <fieldset>
         <legend>병합</legend>
         <p id="mergeSummary" class="summary" aria-live="polite"></p>
-        <p class="hint">목록의 위에서부터 차례로 합칩니다. <span class="grip-hint">☰ 를 끌거나 </span>▲ ▼ 를 눌러 순서를 바꾸세요.</p>
+        <label class="check"><input type="radio" name="mergeBy" value="file" checked> 파일 단위로 합치기</label>
+        <label class="check"><input type="radio" name="mergeBy" value="page"> 페이지 단위로 섞기</label>
+        <p class="hint" data-by="file">목록의 위에서부터 차례로 합칩니다. <span class="grip-hint">☰ 를 끌거나 </span>▲ ▼ 를 눌러 순서를 바꾸세요.</p>
+        <p class="hint" data-by="page">옮길 페이지를 누른 뒤 위쪽 버튼으로 옮기거나 뺍니다. <span class="grip-hint">마우스로 끌어서 옮길 수도 있습니다. </span>↻ 를 누르면 그 페이지만 돌아갑니다.</p>
         <p id="mergeWarn" class="hint warn" hidden></p>
       </fieldset>
+      <label class="row shrink-row"><span>용량 줄이기</span><select class="shrink">
+          <option value="none">안 함</option><option value="normal">보통 (인쇄도 가능)</option><option value="strong">많이 (화면용)</option></select></label>
+      <p class="hint shrink-hint">사진 화질을 낮춰 용량을 줄입니다. 글자는 그대로입니다.</p>
       <div class="actions col">
         <button type="button" id="btnMergeSave" class="primary" disabled>합쳐서 저장</button>
         <button type="button" id="btnMergeEdit" class="ghost" disabled>합쳐서 이어서 편집</button>
@@ -157,6 +180,7 @@
           <span class="preview-nav">
             <button type="button" id="btnPickAll" class="ghost small">모두 선택</button>
             <button type="button" id="btnPickNone" class="ghost small">선택 해제</button>
+            <button type="button" id="btnSplitTurnAll" class="ghost small">↻ 모두 회전</button>
             <button type="button" id="btnSplitEditor" class="ghost small">편집 중인 PDF</button>
             <button type="button" id="btnSplitOpen" class="ghost small">다른 PDF</button>
           </span>
@@ -170,7 +194,7 @@
         <label class="check"><input type="radio" name="splitHow" value="pick" checked> 고른 페이지만 뽑기</label>
         <label class="check"><input type="radio" name="splitHow" value="ranges"> 범위별로 나누기</label>
         <label class="check"><input type="radio" name="splitHow" value="chunk"> 몇 장씩 나누기</label>
-        <p class="hint" data-how="pick">왼쪽에서 뽑을 페이지를 누르세요. 고른 페이지가 PDF 하나로 저장됩니다.</p>
+        <p class="hint" data-how="pick">미리보기에서 뽑을 페이지를 누르세요. 고른 페이지가 PDF 하나로 저장됩니다.</p>
         <div class="row col" data-how="ranges"><label for="splitRanges">범위</label><input id="splitRanges" type="text" placeholder="예: 1-3, 4-5" autocomplete="off">
           <span class="hint">쉼표로 나눈 범위마다 PDF가 하나씩 생깁니다.</span></div>
         <div class="row" data-how="chunk"><label for="splitChunk">한 파일에 넣을 장수</label><span class="unit"><input id="splitChunk" type="number" min="1" value="1" inputmode="numeric"> 장</span></div>
@@ -180,6 +204,9 @@
         <label class="check"><input type="radio" name="splitSave" value="zip" checked> ZIP 파일 하나로 받기</label>
         <label class="check"><input type="radio" name="splitSave" value="each"> PDF를 하나씩 받기</label>
       </fieldset>
+      <label class="row shrink-row"><span>용량 줄이기</span><select class="shrink">
+          <option value="none">안 함</option><option value="normal">보통 (인쇄도 가능)</option><option value="strong">많이 (화면용)</option></select></label>
+      <p class="hint shrink-hint">사진 화질을 낮춰 용량을 줄입니다. 글자는 그대로입니다.</p>
       <p id="splitSummary" class="summary" aria-live="polite"></p>
       <p id="splitWarn" class="hint warn" hidden></p>
       <div class="actions"><button type="button" id="btnSplitSave" class="primary" disabled>나눠서 저장</button></div>
@@ -281,8 +308,8 @@
   <script src="lib/pdf-lib.min.js"></script>
   <script src="lib/fontkit.umd.min.js"></script>
   <script src="lib/fflate.min.js"></script>
-  <script src="js/pdfops.js?v=1.1"></script>
-  <script src="js/app.js?v=1.1"></script>
-  <script src="js/organize.js?v=1.1"></script>
+  <script src="js/pdfops.js?v=1.2"></script>
+  <script src="js/app.js?v=1.2"></script>
+  <script src="js/organize.js?v=1.2"></script>
 </body>
 </html>
